@@ -118,7 +118,6 @@ SSO_PROVIDER = env('SSO_PROVIDER', default='keycloak')
 
 ACCOUNT_DEFAULT_HTTP_PROTOCOL = "http" if env('SSO_PROVIDER') == 'keycloak' else "https"
 
-# Konten entstehen nur über SSO; lokale Selbstregistrierung (/accounts/signup/) ist gesperrt.
 ACCOUNT_ADAPTER = 'apps.core.adapters.ClosedSignupAccountAdapter'
 SOCIALACCOUNT_AUTO_SIGNUP = True
 SOCIALACCOUNT_LOGIN_ON_GET=True

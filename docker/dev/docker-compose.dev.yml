@@ -183,7 +183,7 @@ services:
       - DEBUG=True
       - PYTHONPATH=/app
     healthcheck:
-      test: ["CMD-SHELL", "python manage.py check"]
+      test: ["CMD-SHELL", "test -f /tmp/ready && python manage.py check"]
       interval: 10s
       timeout: 3s
       retries: 10

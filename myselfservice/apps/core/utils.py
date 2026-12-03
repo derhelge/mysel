@@ -86,21 +86,22 @@ class LDAPValidator(EmailValidator):
         
     def validate_email(self, email):
         logger.debug(f"Validating email {email} against LDAP {self.config['uri']}")
-        server = Server(
-            self.config['uri'],
-            connect_timeout=1,
-            use_ssl=True
-        )
-        conn = Connection(
-            server,
-            self.config['bind_dn'],
-            self.config['bind_pw'],
-        )
+        try:
+            server = Server(
+                self.config['uri'],
+                connect_timeout=1,
+                use_ssl=True
+            )
+            conn = Connection(
+                server,
+                self.config['bind_dn'],
+                self.config['bind_pw'],
+            )
 
             if not conn.bind():
                 logger.error(f"LDAP bind failed to {self.config['uri']}.")
                 return False
-            
+
             conn.search(
                 search_base=self.config['base_dn'],
                 search_scope=SUBTREE,
