@@ -65,6 +65,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.core.ratelimit.RateLimitMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     'allauth.account.middleware.AccountMiddleware',
@@ -280,6 +281,38 @@ GUEST_SETTINGS = {
     'LIMIT_EXTEND_GUEST': 3,    # Maximum number of extensions per guest
     'LIMIT_APPLICATIONS_PER_HOST_HOUR': 5,   # Offene Anträge pro Gastgeber-Adresse und Stunde
     'LIMIT_APPLICATIONS_GLOBAL_HOUR': 100,   # Offene Anträge insgesamt pro Stunde
+}
+
+#############################
+# Rate-Limits (apps/core/ratelimit.py)
+############################
+# Anzahl der vertrauenswürdigen Proxys, die X-Forwarded-For anhängen (nginx + Load Balancer = 2, wenn der
+# Load Balancer die Client-IP setzt). Bei 0 und vorhandenem X-Forwarded-For bleiben IP-Limits aus, weil
+# sonst alle Nutzer dieselbe Proxy-Adresse hätten. Ein falscher Wert führt bei allauth-Login/Passwort-Reset
+# zu Fehlern, deshalb zuerst in Staging prüfen.
+TRUSTED_PROXY_COUNT = env.int('TRUSTED_PROXY_COUNT', default=0)
+ALLAUTH_TRUSTED_PROXY_COUNT = TRUSTED_PROXY_COUNT
+
+# Standard-Cache gilt je Prozess; für gemeinsame Zähler z. B. CACHE_URL=dbcache://ratelimit_cache
+# (danach einmalig `manage.py createcachetable`) oder Redis setzen.
+CACHES = {'default': env.cache('CACHE_URL', default='locmemcache://')}
+
+RATELIMIT = {
+    'ENABLED': env.bool('RATELIMIT_ENABLED', default=True),
+    'MODE': env('RATELIMIT_MODE', default='enforce'),  # 'log': nur protokollieren, nicht blockieren
+    'TRUSTED_PROXY_COUNT': TRUSTED_PROXY_COUNT,
+    'EXEMPT_PREFIXES': ['/static/', '/media/'],
+    # (Name, Methoden oder None, Pfad-Regex, Anzahl, Fenster in Sekunden, Schlüssel: 'ip' | 'actor')
+    # 'actor' ist der angemeldete Benutzer, sonst die IP.
+    'RULES': [
+        ('login', ['POST'], r'^/(admin|accounts)/login/', 10, 300, 'ip'),
+        ('applicate', ['POST'], r'^/guests/applicate/', 5, 600, 'ip'),
+        ('pdf', ['GET'], r'^/events/\d+/pdf/', 20, 60, 'actor'),
+        ('write', ['POST', 'PUT', 'PATCH', 'DELETE'], r'', 30, 60, 'actor'),
+        ('all', None, r'', 240, 60, 'actor'),
+    ],
+    # (Anzahl, Fenster in Sekunden): so viele 4xx/5xx-Antworten, danach 429 bis zum Fensterende
+    'ERROR_BUDGET': (30, 300),
 }
 
 PERMISSION_MAPPING = {

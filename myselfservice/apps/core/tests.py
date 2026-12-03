@@ -1,8 +1,11 @@
-from django.test import TestCase, RequestFactory
+from django.conf import settings
+from django.core.cache import cache
+from django.test import TestCase, RequestFactory, override_settings
 from django.contrib.auth import get_user_model
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 
 from apps.core.adapters import CustomSocialAccountAdapter
+from apps.core.ratelimit import client_ip
 
 User = get_user_model()
 
@@ -113,3 +116,103 @@ class SignupAndAccountLinkingSecurityTest(TestCase):
         self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
 
         self.assertEqual(sociallogin.user.pk, user.pk)
+
+
+def ratelimit_config(**overrides):
+    return {**settings.RATELIMIT, 'ENABLED': True, **overrides}
+
+
+class RateLimitTest(TestCase):
+    """Grobe Ratenbegrenzung (apps/core/ratelimit.py)."""
+
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.factory = RequestFactory()
+
+    @override_settings(RATELIMIT=ratelimit_config(
+        RULES=[('applicate', ['POST'], r'^/guests/applicate/', 2, 60, 'ip')]))
+    def test_ip_rule_blocks_after_limit_with_retry_after(self):
+        codes = [self.client.post('/guests/applicate/', {}).status_code for _ in range(3)]
+        self.assertEqual(codes, [200, 200, 429])
+        response = self.client.post('/guests/applicate/', {})
+        self.assertEqual(response.status_code, 429)
+        self.assertGreaterEqual(int(response['Retry-After']), 1)
+
+    @override_settings(RATELIMIT=ratelimit_config(
+        RULES=[('write', ['POST'], r'', 2, 60, 'actor')]))
+    def test_authenticated_requests_are_counted_per_user_not_per_ip(self):
+        first = User.objects.create_user('first', password='x')
+        second = User.objects.create_user('second', password='x')
+        self.client.force_login(first)
+        codes = [self.client.post('/guests/applicate/').status_code for _ in range(3)]
+        self.assertEqual(codes[-1], 429)
+        self.client.force_login(second)  # gleiche IP, anderer Benutzer
+        self.assertNotEqual(self.client.post('/guests/applicate/').status_code, 429)
+
+    @override_settings(RATELIMIT=ratelimit_config(RULES=[], ERROR_BUDGET=(2, 60)))
+    def test_error_budget_blocks_probing(self):
+        with self.assertLogs('apps.core.ratelimit', level='WARNING') as logs:
+            codes = [self.client.get(f'/does-not-exist-{i}/').status_code for i in range(4)]
+        self.assertEqual(codes, [404, 404, 429, 429])
+        self.assertEqual(len(logs.output), 1)  # einmal je Fenster, kein Log-Flooding
+        self.assertIn("'errors'", logs.output[0])
+
+    @override_settings(RATELIMIT=ratelimit_config(RULES=[], ERROR_BUDGET=(1, 60)))
+    def test_static_and_media_are_exempt(self):
+        codes = {self.client.get(f'/static/missing-{i}.css').status_code for i in range(5)}
+        self.assertNotIn(429, codes)
+
+    @override_settings(RATELIMIT=ratelimit_config(
+        RULES=[('applicate', ['POST'], r'^/guests/applicate/', 1, 60, 'ip')], MODE='log'))
+    def test_log_mode_only_logs(self):
+        with self.assertLogs('apps.core.ratelimit', level='WARNING') as logs:
+            codes = [self.client.post('/guests/applicate/', {}).status_code for _ in range(3)]
+        self.assertNotIn(429, codes)
+        self.assertIn('mode=log', logs.output[0])
+
+    @override_settings(RATELIMIT=ratelimit_config(
+        RULES=[('applicate', ['POST'], r'^/guests/applicate/', 1, 60, 'ip')]))
+    def test_disabled_flag_switches_everything_off(self):
+        with override_settings(RATELIMIT=ratelimit_config(
+                ENABLED=False, RULES=[('applicate', ['POST'], r'^/guests/applicate/', 1, 60, 'ip')])):
+            codes = [self.client.post('/guests/applicate/', {}).status_code for _ in range(3)]
+        self.assertNotIn(429, codes)
+
+    @override_settings(RATELIMIT=ratelimit_config(
+        TRUSTED_PROXY_COUNT=0, RULES=[('applicate', ['POST'], r'^/guests/applicate/', 1, 60, 'ip')]))
+    def test_unconfigured_proxy_does_not_lock_everyone_out(self):
+        # X-Forwarded-For vorhanden, aber kein Proxy konfiguriert: alle teilen sich die Proxy-Adresse
+        codes = [
+            self.client.post('/guests/applicate/', {}, HTTP_X_FORWARDED_FOR=f'203.0.113.{i}').status_code
+            for i in range(5)
+        ]
+        self.assertNotIn(429, codes)
+
+    @override_settings(RATELIMIT=ratelimit_config(
+        TRUSTED_PROXY_COUNT=2, RULES=[('applicate', ['POST'], r'^/guests/applicate/', 1, 60, 'ip')]))
+    def test_clients_behind_trusted_proxies_are_counted_separately(self):
+        def post(forwarded):
+            return self.client.post('/guests/applicate/', {}, HTTP_X_FORWARDED_FOR=forwarded).status_code
+
+        self.assertEqual(post('198.51.100.1, 10.0.0.1'), 200)
+        self.assertEqual(post('198.51.100.1, 10.0.0.1'), 429)
+        self.assertEqual(post('198.51.100.2, 10.0.0.1'), 200)  # anderer Client, gleicher Load Balancer
+        # Vom Client vorangestellte Adressen ändern den Schlüssel nicht
+        self.assertEqual(post('6.6.6.6, 198.51.100.1, 10.0.0.1'), 429)
+
+    def test_client_ip_resolution(self):
+        def ip(**meta):
+            return client_ip(self.factory.get('/', **meta))
+
+        with override_settings(RATELIMIT=ratelimit_config(TRUSTED_PROXY_COUNT=2)):
+            self.assertEqual(ip(REMOTE_ADDR='10.0.0.2', HTTP_X_FORWARDED_FOR='1.1.1.1, 10.0.0.1'), '1.1.1.1')
+            # Direktzugriff am Load Balancer vorbei: letzter Eintrag hat nginx selbst gesetzt
+            self.assertEqual(ip(REMOTE_ADDR='10.0.0.2', HTTP_X_FORWARDED_FOR='203.0.113.9'), '203.0.113.9')
+            self.assertEqual(ip(REMOTE_ADDR='192.0.2.5'), '192.0.2.5')
+            self.assertEqual(ip(REMOTE_ADDR='2001:db8::1'), ip(REMOTE_ADDR='2001:db8::ffff'))  # gleiches /64
+            self.assertEqual(ip(REMOTE_ADDR='::ffff:192.0.2.7'), '192.0.2.7')
+            self.assertIsNone(ip(REMOTE_ADDR='kein-ip'))
+        with override_settings(RATELIMIT=ratelimit_config(TRUSTED_PROXY_COUNT=0)):
+            self.assertIsNone(ip(REMOTE_ADDR='10.0.0.2', HTTP_X_FORWARDED_FOR='1.1.1.1'))
+            self.assertEqual(ip(REMOTE_ADDR='192.0.2.5'), '192.0.2.5')

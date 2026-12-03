@@ -48,3 +48,6 @@ USE_FAKE_FIREWALL = True
 PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
 LOGGING['loggers']['']['level'] = 'WARNING'  # noqa: F405
+
+# Zähler im Cache würden zwischen Tests überleben; die Rate-Limit-Tests schalten sie gezielt ein.
+RATELIMIT = {**RATELIMIT, 'ENABLED': False}  # noqa: F405
