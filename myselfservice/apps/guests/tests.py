@@ -8,6 +8,7 @@ from datetime import timedelta
 from .models import GuestAccount
 from django.core import mail
 from django.test import override_settings
+from allauth.socialaccount.models import SocialAccount
 
 User = get_user_model()
 
@@ -63,6 +64,7 @@ class GuestAccountViewTests(TestCase):
         )
         perm = Permission.objects.get(codename='sponsoring_access')
         self.owner.user_permissions.add(perm)
+        SocialAccount.objects.create(user=self.owner, provider='keycloak', uid='owner-uid')
         self.client.login(username='testowner', password='testpass123')
         
     def test_guest_list_view(self):
@@ -436,6 +438,7 @@ class GuestAccountIntegrationTests(TestCase):
         self.client.login(username='testowner', password='testpass123')
         perm = Permission.objects.get(codename='sponsoring_access')
         self.owner.user_permissions.add(perm)
+        SocialAccount.objects.create(user=self.owner, provider='keycloak', uid='owner-uid')
     
     @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
     def test_complete_guest_lifecycle(self):
@@ -477,3 +480,74 @@ class GuestAccountIntegrationTests(TestCase):
         )
         guest.refresh_from_db()
         self.assertTrue(guest.is_deleted)
+
+
+class GuestApplicationHardeningTests(TestCase):
+    """Schutz des anonymen Gastantrags (LDAP-Filter-Injection, falsche Gastgeber, Missbrauch)."""
+
+    def setUp(self):
+        self.sso_owner = User.objects.create_user(
+            username='sso_owner', email='sponsor@thga.de', password=None)
+        SocialAccount.objects.create(user=self.sso_owner, provider='keycloak', uid='sso-1')
+        self.local_user = User.objects.create_user(
+            username='local_fake', email='vorstand@thga.de', password='x')
+
+    def _form(self, owner_email, **extra):
+        from apps.guests.forms import GuestApplicationForm
+        data = {
+            'name': 'Gast', 'username': 'gast@example.com', 'owner_email': owner_email,
+            'message': '', 'duration': 7, 'captcha': 'mocked_captcha_key',
+        }
+        data.update(extra)
+        return GuestApplicationForm(data=data)
+
+    @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
+    def test_wildcard_and_filter_characters_in_owner_email_are_rejected(self):
+        for payload in ['*@thga.de', 'a*@thga.de', '"x)(mail=*"@thga.de', '"*)(|(uid=*"@thga.de']:
+            form = self._form(payload)
+            self.assertFalse(form.is_valid(), payload)
+            self.assertIn('owner_email', form.errors, payload)
+
+    @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
+    def test_dangerous_characters_in_guest_address_are_rejected(self):
+        form = self._form('sponsor@thga.de', username="o'brien*@example.com")
+        self.assertFalse(form.is_valid())
+        self.assertIn('username', form.errors)
+
+    @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
+    def test_only_sso_users_count_as_django_user_host(self):
+        self.assertTrue(self._form('sponsor@thga.de').is_valid())
+        form = self._form('vorstand@thga.de')
+        self.assertFalse(form.is_valid())
+        self.assertIn('owner_email', form.errors)
+
+    def test_pending_guest_is_not_bound_to_non_sso_user(self):
+        guest = GuestAccount(name='G', username='g@example.com')
+        guest.create_pending_user(temp_owner_email='vorstand@thga.de')
+        self.assertIsNone(guest.owner)
+        self.assertEqual(guest.temp_owner_email, 'vorstand@thga.de')
+
+    @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
+    def test_applications_per_host_are_rate_limited(self):
+        limit = settings.GUEST_SETTINGS['LIMIT_APPLICATIONS_PER_HOST_HOUR']
+        for i in range(limit):
+            GuestAccount(name='G', username=f'g{i}@example.com').create_pending_user(
+                temp_owner_email='sponsor@thga.de')
+        form = self._form('sponsor@thga.de', username='another@example.com')
+        self.assertFalse(form.is_valid())
+        self.assertTrue(form.non_field_errors())
+
+    def test_ldap_validator_escapes_email_in_filter(self):
+        from unittest.mock import MagicMock, patch
+        from apps.core.utils import LDAPValidator
+        config = {'uri': 'ldaps://ldap.invalid', 'bind_dn': 'cn=x', 'bind_pw': 'x',
+                  'base_dn': 'dc=x', 'filter': '(mail={email})', 'mail_attr': 'mail'}
+        with patch('apps.core.utils.Connection') as conn_cls, patch('apps.core.utils.Server'):
+            conn = MagicMock()
+            conn.bind.return_value = True
+            conn.entries = []
+            conn_cls.return_value = conn
+            LDAPValidator(config).validate_email('*)(uid=*@thga.de')
+        search_filter = conn.search.call_args.kwargs['search_filter']
+        self.assertNotIn('*', search_filter)
+        self.assertNotIn(')(', search_filter)

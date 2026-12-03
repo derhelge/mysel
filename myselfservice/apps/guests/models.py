@@ -65,10 +65,13 @@ class GuestAccount(BaseAccountModel):
 
     def create_pending_user(self, temp_owner_email):
         """Erstellt einen neuen pending Gastaccount aus einer Bewerbung"""
-        try:
-            self.owner = User.objects.get(email=temp_owner_email)
+        owner = User.objects.filter(
+            email__iexact=temp_owner_email, socialaccount__isnull=False
+        ).first()
+        if owner:
+            self.owner = owner
             self.temp_owner_email = None
-        except User.DoesNotExist:
+        else:
             self.owner = None
             self.temp_owner_email = temp_owner_email
             

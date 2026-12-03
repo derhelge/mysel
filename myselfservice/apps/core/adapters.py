@@ -1,4 +1,6 @@
+from allauth.account.adapter import DefaultAccountAdapter, get_adapter
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
+from allauth.socialaccount.models import SocialAccount
 from django.contrib.auth.models import Permission, User
 from django.conf import settings
 import logging
@@ -24,7 +26,33 @@ def link_pending_guest_accounts(user):
     except Exception as e:
         logger.error(f"Error linking pending guest accounts for {user.email}: {str(e)}", exc_info=True)
 
+class ClosedSignupAccountAdapter(DefaultAccountAdapter):
+    """Konten entstehen ausschließlich über SSO; lokale Selbstregistrierung ist gesperrt."""
+
+    def is_open_for_signup(self, request):
+        return False
+
+
 class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
+    def is_open_for_signup(self, request, sociallogin):
+        # Der Standard delegiert an den Account-Adapter und würde SSO-Erstlogins mit sperren.
+        return True
+
+    def _may_link_by_username(self, candidate, sociallogin):
+        """
+        Ein bestehender Benutzer wird nur über den Benutzernamen mit dem SSO-Konto
+        verbunden, wenn er nicht lokal anmeldbar ist (SSO-/Import-Konto) und für denselben
+        Provider noch an keine andere IdP-Identität gebunden ist. Sonst könnte jemand einen
+        Benutzernamen vorab lokal anlegen und so das Konto der Person übernehmen, die ihn
+        später per SSO nutzt. Ein Providerwechsel (z. B. Keycloak -> Shibboleth) bleibt möglich.
+        """
+        if candidate.has_usable_password():
+            return False
+        other_identity = SocialAccount.objects.filter(
+            user=candidate, provider=sociallogin.account.provider
+        ).exclude(uid=sociallogin.account.uid)
+        return not other_identity.exists()
+
     def populate_user(self, request, sociallogin, data):
         user = super().populate_user(request, sociallogin, data)
         logger.debug(f"Populated user ({user}) with data: {data}")
@@ -67,22 +95,31 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
             logger.debug(f"Processing login for provider: {provider_id}")
             logger.debug(f"Extra data from social login: {extra_data}")
 
-            if username:
-                existing_user = User.objects.filter(username=username).first()
-                if existing_user:
-                    # Benutzerinformationen basierend auf Provider abrufen
-                    user_info = self._get_user_info(extra_data, provider_id)
-                    
-                    # Aktualisiere User-Daten
-                    for key, value in user_info.items():
-                        setattr(existing_user, key, value)
-                    existing_user.save()
-                    
-                    logger.debug(f"Updated existing user data for {existing_user.username}")
-                    
-                    # Verbinde Social Account mit existierendem User
-                    sociallogin.user = existing_user
-                    sociallogin.connect(request, existing_user)
+            target = None
+            if sociallogin.is_existing:
+                target = sociallogin.user
+            elif username:
+                candidate = User.objects.filter(username=username).first()
+                if candidate and self._may_link_by_username(candidate, sociallogin):
+                    target = candidate
+                elif candidate:
+                    logger.warning(
+                        f"Refusing to link SSO identity to existing user '{username}' "
+                        "(local password or other identity bound)"
+                    )
+                    sociallogin.user.username = get_adapter(request).generate_unique_username([username])
+
+            if target:
+                # Benutzerinformationen basierend auf Provider abrufen und aktualisieren
+                user_info = self._get_user_info(extra_data, provider_id)
+                for key, value in user_info.items():
+                    setattr(target, key, value)
+                target.save()
+                logger.debug(f"Updated existing user data for {target.username}")
+
+                if not sociallogin.is_existing:
+                    sociallogin.user = target
+                    sociallogin.connect(request, target)
 
             # Rollen basierend auf Provider abrufen
             client_roles = self._get_roles_from_provider(extra_data, provider_id)

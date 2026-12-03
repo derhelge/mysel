@@ -118,6 +118,8 @@ SSO_PROVIDER = env('SSO_PROVIDER', default='keycloak')
 
 ACCOUNT_DEFAULT_HTTP_PROTOCOL = "http" if env('SSO_PROVIDER') == 'keycloak' else "https"
 
+# Konten entstehen nur über SSO; lokale Selbstregistrierung (/accounts/signup/) ist gesperrt.
+ACCOUNT_ADAPTER = 'apps.core.adapters.ClosedSignupAccountAdapter'
 SOCIALACCOUNT_AUTO_SIGNUP = True
 SOCIALACCOUNT_LOGIN_ON_GET=True
 SOCIALACCOUNT_LOGOUT_ON_GET = True
@@ -277,6 +279,8 @@ LOOKUP_DJANGO_USERS = True
 GUEST_SETTINGS = {
     'LIMIT_ACTIVE_GUESTS': 5,  # Maximum number of active guests per owner
     'LIMIT_EXTEND_GUEST': 3,    # Maximum number of extensions per guest
+    'LIMIT_APPLICATIONS_PER_HOST_HOUR': 5,   # Offene Anträge pro Gastgeber-Adresse und Stunde
+    'LIMIT_APPLICATIONS_GLOBAL_HOUR': 100,   # Offene Anträge insgesamt pro Stunde
 }
 
 PERMISSION_MAPPING = {

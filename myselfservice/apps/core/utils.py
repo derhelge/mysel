@@ -70,6 +70,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 
 from ldap3 import Server, Connection, SAFE_SYNC, SUBTREE, ALL
+from ldap3.utils.conv import escape_filter_chars
 import msal
 import csv
 
@@ -96,18 +97,21 @@ class LDAPValidator(EmailValidator):
             self.config['bind_pw'],
         )
 
-        if not conn.bind():
-            logger.error(f"LDAP bind failed to {self.config['uri']}.")
-            return False
-        
-        conn.search(
-            search_base=self.config['base_dn'],
-            search_scope=SUBTREE,
-            search_filter=self.config['filter'].format(email=email),
-            attributes=[self.config['mail_attr']]
-        )
-        logger.debug(f"LDAP search completed with {len(conn.entries)} entries.")
-        return bool(conn.entries)
+            if not conn.bind():
+                logger.error(f"LDAP bind failed to {self.config['uri']}.")
+                return False
+            
+            conn.search(
+                search_base=self.config['base_dn'],
+                search_scope=SUBTREE,
+                search_filter=self.config['filter'].format(email=escape_filter_chars(email)),
+                attributes=[self.config['mail_attr']]
+            )
+            logger.debug(f"LDAP search completed with {len(conn.entries)} entries.")
+            return bool(conn.entries)
+        except Exception as e:
+            logger.error(f"LDAP connection/search failed for {self.config['uri']}: {type(e).__name__}: {str(e)}")
+            raise
 
 class AzureADValidator(EmailValidator):
     def __init__(self, config):
@@ -140,7 +144,9 @@ class TextFileValidator(EmailValidator):
 class DjangoUserValidator(EmailValidator):
     def validate_email(self, email):
         User = get_user_model()
-        return User.objects.filter(email=email.lower()).exists()
+        # Nur Konten, die per SSO entstanden sind, gelten als Gastgeber; die E-Mail lokal
+        # angelegter oder importierter Konten ist nicht vom IdP bestätigt.
+        return User.objects.filter(email__iexact=email, socialaccount__isnull=False).exists()
 
 class MultiSourceValidator:
     def get_validators(self):
