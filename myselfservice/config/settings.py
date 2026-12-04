@@ -121,6 +121,8 @@ ACCOUNT_DEFAULT_HTTP_PROTOCOL = "http" if env('SSO_PROVIDER') == 'keycloak' else
 
 ACCOUNT_ADAPTER = 'apps.core.adapters.ClosedSignupAccountAdapter'
 SOCIALACCOUNT_AUTO_SIGNUP = True
+# Sonst zeigt allauth bei bereits vergebener E-Mail das Registrierungsformular statt das Konto anzulegen.
+ACCOUNT_UNIQUE_EMAIL = False
 SOCIALACCOUNT_LOGIN_ON_GET=True
 SOCIALACCOUNT_LOGOUT_ON_GET = True
 

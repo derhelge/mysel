@@ -76,6 +76,16 @@ class SignupAndAccountLinkingSecurityTest(TestCase):
     def test_social_signup_stays_open(self):
         self.assertTrue(self.adapter.is_open_for_signup(self.factory.get('/'), self._sociallogin('neu', 'u-1')))
 
+    def test_missing_username_claim_is_derived_from_email(self):
+        for local_part in ('anna.a', 'bob.b'):
+            sociallogin = SocialLogin(
+                user=User(username='', email=f'{local_part}@thga.de'),
+                account=SocialAccount(provider='shibboleth', uid=local_part, extra_data={'userinfo': {}}),
+            )
+            self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
+            self.assertEqual(sociallogin.user.username, local_part)
+        self.assertEqual(User.objects.count(), 2)
+
     def test_preregistered_local_user_is_not_taken_over(self):
         attacker = User.objects.create_user('max.mustermann', email='angreifer@example.org', password='Angreifer-1!')
         sociallogin = self._sociallogin('max.mustermann', 'legit-1', roles=['B_MYSEL_GUEST_ACCESS'])

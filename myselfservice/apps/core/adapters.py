@@ -90,6 +90,9 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
         try:
             extra_data = sociallogin.account.extra_data
             provider_id = sociallogin.account.provider
+            if not sociallogin.user.username:
+                # Ohne preferred_username-Claim würde sonst '' gespeichert und der nächste Login scheitern.
+                sociallogin.user.username = sociallogin.user.email.split('@')[0]
             username = sociallogin.user.username.lower()
 
             logger.debug(f"Processing login for provider: {provider_id}")
