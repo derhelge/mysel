@@ -46,7 +46,10 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
         Benutzernamen vorab lokal anlegen und so das Konto der Person übernehmen, die ihn
         später per SSO nutzt. Ein Providerwechsel (z. B. Keycloak -> Shibboleth) bleibt möglich.
         """
-        if candidate.has_usable_password():
+        # SSO- und Import-Konten haben ein leeres Passwortfeld. Django wertet '' als "usable",
+        # obwohl sich damit niemand anmelden kann; ohne diese Ausnahme entstünde bei jedem
+        # Login ein neuer Benutzer mit angehängter Ziffer.
+        if candidate.password and candidate.has_usable_password():
             return False
         other_identity = SocialAccount.objects.filter(
             user=candidate, provider=sociallogin.account.provider

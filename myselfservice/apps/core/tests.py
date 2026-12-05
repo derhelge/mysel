@@ -106,6 +106,16 @@ class SignupAndAccountLinkingSecurityTest(TestCase):
         self.assertEqual(sociallogin.user.pk, imported.pk)
         self.assertTrue(SocialAccount.objects.filter(user=imported, uid='legit-1').exists())
 
+    def test_sso_account_with_empty_password_is_linked(self):
+        # So liegen SSO- und Import-Konten tatsächlich in der DB: leeres Passwortfeld, kein "!…".
+        existing = User.objects.create(username='max.mustermann')
+        sociallogin = self._sociallogin('max.mustermann', 'legit-1')
+        self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
+
+        self.assertEqual(sociallogin.user.pk, existing.pk)
+        self.assertEqual(User.objects.count(), 1)
+        self.assertTrue(SocialAccount.objects.filter(user=existing, uid='legit-1').exists())
+
     def test_same_username_from_other_identity_is_not_linked(self):
         first = User.objects.create(username='max.mustermann')
         first.set_unusable_password()
