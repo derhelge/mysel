@@ -61,6 +61,11 @@ docker compose -f docker-compose.dev.yml up --build
 
 Dieser Testablauf wird beim Start von `docker compose -f docker-compose.dev.yml up --build` automatisch mit dem User `testuser2@example.org` im Container tests durchgeführt. 
 
+Der Dev-Stack verwendet `osixia/openldap:1.5.0`, da dessen Bootstrap und
+`--copy-service` zum Setup passen. `latest` ist hierfür nicht kompatibel.
+Mailserver und Keycloak warten auf den LDAP-Healthcheck; die E2E-Tests prüfen
+den SSO-Login ohne Weiterleitung, damit eine Loginseite nicht als Erfolg gilt.
+
 
 ## Neustart nach Konfigurationsänderungen
 Bei Änderungen an der Konfiguration:

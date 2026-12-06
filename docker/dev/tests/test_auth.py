@@ -50,8 +50,14 @@ class BaseKeycloakTest:
         )
         
         # Verify login successful
-        response = self.session.get(f"{self.base_url}/{self.verify_path}")
-        assert response.status_code == 200
+        response = self.session.get(
+            f"{self.base_url}/{self.verify_path}/",
+            allow_redirects=False
+        )
+        assert response.status_code == 200, (
+            f"SSO login failed: HTTP {response.status_code}, "
+            f"Location={response.headers.get('Location')}"
+        )
 
     def _extract_credentials(self, response):
         username = re.search(r"modalUsername'\).value\s*=\s*[\"']([^\"']+)[\"']", response.text).group(1)
@@ -59,9 +65,15 @@ class BaseKeycloakTest:
         return username, password
 
     def _get_csrf_and_post(self, path):
-        response = self.session.get(f"{self.base_url}/{path}")
+        response = self.session.get(f"{self.base_url}/{path}/", allow_redirects=False)
+        assert response.status_code == 200, (
+            f"Account page unavailable: HTTP {response.status_code}, "
+            f"Location={response.headers.get('Location')}"
+        )
         soup = BeautifulSoup(response.text, 'html.parser')
-        csrf_token = soup.find('input', {'name': 'csrfmiddlewaretoken'})['value']
+        csrf_input = soup.find('input', {'name': 'csrfmiddlewaretoken'})
+        assert csrf_input is not None, f"CSRF token missing on /{path}/"
+        csrf_token = csrf_input['value']
         
         return self.session.post(
             f"{self.base_url}/{path}/create/",

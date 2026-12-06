@@ -72,7 +72,7 @@ services:
       - "wal_level=logical"
 
   openldap:
-    image: osixia/openldap:latest
+    image: osixia/openldap:1.5.0
     container_name: openldap
     env_file:
       - .env.dev
@@ -84,6 +84,12 @@ services:
     command: --copy-service
     networks:
       - mailnet
+    healthcheck:
+      test: ["CMD", "ldapsearch", "-x", "-H", "ldap://localhost", "-b", "", "-s", "base", "(objectClass=*)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
 
   mailserver:
     container_name: mailserver
@@ -91,8 +97,10 @@ services:
       context: ./mailserver
       dockerfile: Dockerfile
     depends_on:
-      - postgres
-      - openldap
+      postgres:
+        condition: service_healthy
+      openldap:
+        condition: service_healthy
     env_file:
       - .env.dev
     volumes:
@@ -158,7 +166,7 @@ services:
       postgres:
         condition: service_started
       openldap:
-        condition: service_started
+        condition: service_healthy
     networks:
       - mailnet
     healthcheck:
