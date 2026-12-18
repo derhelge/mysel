@@ -1,6 +1,5 @@
-from allauth.account.adapter import DefaultAccountAdapter, get_adapter
+from allauth.account.adapter import DefaultAccountAdapter
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
-from allauth.socialaccount.models import SocialAccount
 from django.contrib.auth.models import Permission, User
 from django.conf import settings
 import logging
@@ -37,24 +36,6 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
     def is_open_for_signup(self, request, sociallogin):
         # Der Standard delegiert an den Account-Adapter und würde SSO-Erstlogins mit sperren.
         return True
-
-    def _may_link_by_username(self, candidate, sociallogin):
-        """
-        Ein bestehender Benutzer wird nur über den Benutzernamen mit dem SSO-Konto
-        verbunden, wenn er nicht lokal anmeldbar ist (SSO-/Import-Konto) und für denselben
-        Provider noch an keine andere IdP-Identität gebunden ist. Sonst könnte jemand einen
-        Benutzernamen vorab lokal anlegen und so das Konto der Person übernehmen, die ihn
-        später per SSO nutzt. Ein Providerwechsel (z. B. Keycloak -> Shibboleth) bleibt möglich.
-        """
-        # SSO- und Import-Konten haben ein leeres Passwortfeld. Django wertet '' als "usable",
-        # obwohl sich damit niemand anmelden kann; ohne diese Ausnahme entstünde bei jedem
-        # Login ein neuer Benutzer mit angehängter Ziffer.
-        if candidate.password and candidate.has_usable_password():
-            return False
-        other_identity = SocialAccount.objects.filter(
-            user=candidate, provider=sociallogin.account.provider
-        ).exclude(uid=sociallogin.account.uid)
-        return not other_identity.exists()
 
     def populate_user(self, request, sociallogin, data):
         user = super().populate_user(request, sociallogin, data)
@@ -93,27 +74,19 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
         try:
             extra_data = sociallogin.account.extra_data
             provider_id = sociallogin.account.provider
-            if not sociallogin.user.username:
-                # Ohne preferred_username-Claim würde sonst '' gespeichert und der nächste Login scheitern.
-                sociallogin.user.username = sociallogin.user.email.split('@')[0]
             username = sociallogin.user.username.lower()
 
             logger.debug(f"Processing login for provider: {provider_id}")
             logger.debug(f"Extra data from social login: {extra_data}")
 
+            # Der Benutzername vom IdP (inkl. Domain, z. B. für den eduroam-Realm) ist die
+            # Identität: Ein vorhandener Benutzer wird wiederverwendet, nie umbenannt oder
+            # dupliziert. Lokal anlegen kann ihn niemand (ClosedSignupAccountAdapter).
             target = None
             if sociallogin.is_existing:
                 target = sociallogin.user
             elif username:
-                candidate = User.objects.filter(username=username).first()
-                if candidate and self._may_link_by_username(candidate, sociallogin):
-                    target = candidate
-                elif candidate:
-                    logger.warning(
-                        f"Refusing to link SSO identity to existing user '{username}' "
-                        "(local password or other identity bound)"
-                    )
-                    sociallogin.user.username = get_adapter(request).generate_unique_username([username])
+                target = User.objects.filter(username=username).first()
 
             if target:
                 # Benutzerinformationen basierend auf Provider abrufen und aktualisieren

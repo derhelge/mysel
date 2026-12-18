@@ -48,22 +48,24 @@ class KeycloakPermissionMappingTest(TestCase):
 
 
 class SignupAndAccountLinkingSecurityTest(TestCase):
-    """Lokale Selbstregistrierung gesperrt; keine Konto-Übernahme über vorab angelegte Benutzernamen."""
+    """Lokale Selbstregistrierung gesperrt; SSO-Logins landen immer im Konto mit dem IdP-Benutzernamen."""
 
     def setUp(self):
         self.factory = RequestFactory()
         self.adapter = CustomSocialAccountAdapter()
 
-    def _sociallogin(self, username, uid, provider='keycloak', roles=()):
-        user = User(username=username, email=f'{username}@thga.de')
+    def _sociallogin(self, username, uid):
         account = SocialAccount(
-            provider=provider, uid=uid,
-            extra_data={'userinfo': {
-                'email': f'{username}@thga.de', 'given_name': 'Max', 'family_name': 'Mustermann',
-                'resource_access': {'django': {'roles': list(roles)}},
-            }},
+            provider='keycloak', uid=uid,
+            extra_data={'userinfo': {'email': username, 'given_name': 'Max', 'family_name': 'Mustermann'}},
         )
-        return SocialLogin(user=user, account=account)
+        return SocialLogin(user=User(username=username, email=username), account=account)
+
+    def _login(self, username, uid):
+        sociallogin = self._sociallogin(username, uid)
+        sociallogin.lookup()
+        self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
+        return sociallogin.user
 
     def test_local_signup_is_closed(self):
         response = self.client.post('/accounts/signup/', {
@@ -74,68 +76,24 @@ class SignupAndAccountLinkingSecurityTest(TestCase):
         self.assertNotEqual(response.status_code, 302)
 
     def test_social_signup_stays_open(self):
-        self.assertTrue(self.adapter.is_open_for_signup(self.factory.get('/'), self._sociallogin('neu', 'u-1')))
+        self.assertTrue(self.adapter.is_open_for_signup(
+            self.factory.get('/'), self._sociallogin('neu@example.org', 'u-1')))
 
-    def test_missing_username_claim_is_derived_from_email(self):
-        for local_part in ('anna.a', 'bob.b'):
-            sociallogin = SocialLogin(
-                user=User(username='', email=f'{local_part}@thga.de'),
-                account=SocialAccount(provider='shibboleth', uid=local_part, extra_data={'userinfo': {}}),
-            )
-            self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
-            self.assertEqual(sociallogin.user.username, local_part)
-        self.assertEqual(User.objects.count(), 2)
-
-    def test_preregistered_local_user_is_not_taken_over(self):
-        attacker = User.objects.create_user('max.mustermann', email='angreifer@example.org', password='Angreifer-1!')
-        sociallogin = self._sociallogin('max.mustermann', 'legit-1', roles=['B_MYSEL_GUEST_ACCESS'])
-        self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
-
-        self.assertFalse(SocialAccount.objects.filter(user=attacker).exists())
-        self.assertFalse(attacker.user_permissions.exists())
-        self.assertNotEqual(sociallogin.user.username, 'max.mustermann')
-        self.assertEqual(attacker.email, 'angreifer@example.org')
-
-    def test_import_account_without_password_is_still_linked(self):
-        imported = User.objects.create(username='max.mustermann')
-        imported.set_unusable_password()
-        imported.save()
-        sociallogin = self._sociallogin('max.mustermann', 'legit-1')
-        self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
-
-        self.assertEqual(sociallogin.user.pk, imported.pk)
-        self.assertTrue(SocialAccount.objects.filter(user=imported, uid='legit-1').exists())
-
-    def test_sso_account_with_empty_password_is_linked(self):
-        # So liegen SSO- und Import-Konten tatsächlich in der DB: leeres Passwortfeld, kein "!…".
-        existing = User.objects.create(username='max.mustermann')
-        sociallogin = self._sociallogin('max.mustermann', 'legit-1')
-        self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
-
-        self.assertEqual(sociallogin.user.pk, existing.pk)
+    def test_repeated_logins_keep_one_user_with_idp_username(self):
+        # Erstlogin, Folge-Login, Login mit anderer uid: nie eine Dublette ohne Domain
+        # ("max.mustermann", "max.mustermann2").
+        for uid in ('sub-1', 'sub-1', 'sub-2'):
+            user = self._login('max.mustermann@example.org', uid)
+            self.assertEqual(user.username, 'max.mustermann@example.org')
         self.assertEqual(User.objects.count(), 1)
-        self.assertTrue(SocialAccount.objects.filter(user=existing, uid='legit-1').exists())
 
-    def test_same_username_from_other_identity_is_not_linked(self):
-        first = User.objects.create(username='max.mustermann')
-        first.set_unusable_password()
-        first.save()
-        SocialAccount.objects.create(user=first, provider='keycloak', uid='person-a')
-        sociallogin = self._sociallogin('max.mustermann', 'person-b')
-        self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
+    def test_existing_user_with_local_password_is_reused(self):
+        existing = User.objects.create_user('max.mustermann@example.org', password='Admin-Passw0rd!')
+        user = self._login('max.mustermann@example.org', 'sub-1')
 
-        self.assertNotEqual(sociallogin.user.pk, first.pk)
-        self.assertFalse(SocialAccount.objects.filter(user=first, uid='person-b').exists())
-
-    def test_provider_switch_keeps_account(self):
-        user = User.objects.create(username='max.mustermann')
-        user.set_unusable_password()
-        user.save()
-        SocialAccount.objects.create(user=user, provider='keycloak', uid='kc-1')
-        sociallogin = self._sociallogin('max.mustermann', 'shib-1', provider='shibboleth')
-        self.adapter.pre_social_login(self.factory.get('/'), sociallogin)
-
-        self.assertEqual(sociallogin.user.pk, user.pk)
+        self.assertEqual(user.pk, existing.pk)
+        self.assertEqual(User.objects.count(), 1)
+        self.assertTrue(SocialAccount.objects.filter(user=existing, uid='sub-1').exists())
 
 
 def ratelimit_config(**overrides):
