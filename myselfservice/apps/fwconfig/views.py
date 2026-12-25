@@ -88,6 +88,7 @@ class FwConfigToggleView(FwConfigBaseMixin, View):
                 messages.error(request, f'Fehler: {message}')
                 
         except FirewallAPIError as e:
+            logger.warning(f"Schalten der Regel {firewall_rule.uuid} durch {request.user} fehlgeschlagen: {e}")
             messages.error(request, f'API-Fehler: {e}')
         
         return redirect(self.success_url)

@@ -93,6 +93,18 @@ Die Grundkonfiguration steht in [`docker/dev/env.example`](docker/dev/env.exampl
 
 Im Modus `group` muss der Mailserver Mitglieder dieser Gruppe von der LDAP-Anmeldung ausschließen.
 
+## Anmeldung, Administration und Audit-Log
+
+Angemeldet wird ausschließlich über OIDC, auch am Django-Admin. Lokale Passwörter gibt es nicht. Admin-Rechte bekommt ein SSO-Konto nach der ersten Anmeldung:
+
+```bash
+python manage.py shell -c "from django.contrib.auth.models import User; u = User.objects.get(username='name@example.org'); u.is_staff = u.is_superuser = True; u.save()"
+```
+
+Die Rechte aus den IdP-Rollen werden bei jeder Anmeldung neu gesetzt, entzogene Rollen wirken also beim nächsten Login. Manuell vergebene Rechte dieser Art sollten deshalb über Django-Gruppen laufen.
+
+Änderungen an Konten, Events, Firewall-Regeln, Benutzern und Rechten sowie das Anzeigen von Passwörtern stehen im Audit-Log (Admin → Auditlog, [django-auditlog](https://django-auditlog.readthedocs.io/)); An- und Abmeldungen schreibt der Logger `audit`. Damit die Client-IP hinter Proxys stimmt, muss `TRUSTED_PROXY_COUNT` gesetzt sein. Alte Einträge entfernt `python manage.py auditlogflush --before-date JJJJ-MM-TT`; die Aufbewahrungsfrist ist mit dem Datenschutz abzustimmen.
+
 ## Lokale Tests (Unit/Component)
 
 Neben den Docker-basierten End-to-End-Tests gibt es schnelle Unit-Tests, die **ohne Docker** direkt in einem lokalen venv laufen. Sie nutzen In-Memory-SQLite und mocken bzw. deaktivieren alle externen Dienste (LDAP, Keycloak, Captcha, Firewall) über das Settings-Modul [`config.settings_test`](myselfservice/config/settings_test.py). Damit funktionieren VS Code Test Explorer, Debugger und Copilot-Checkpoints direkt auf dem Quellcode.

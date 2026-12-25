@@ -7,6 +7,7 @@ from django.views.generic import ListView, CreateView, DetailView, DeleteView, U
 
 from .models import IotDeviceAccount
 from .forms import IotDeviceAccountForm
+from apps.core.audit import log_access
 from apps.core.utils import generate_password
 
 class IotDeviceRequiredMixin(UserPassesTestMixin):
@@ -58,6 +59,7 @@ class IotDeviceCreate(IotDeviceBaseMixin, CreateView):
 class IotDeviceDetail(IotDeviceBaseMixin, DetailView):
     def get(self, request, *args, **kwargs):
         account = self.get_object()
+        log_access(account)
         messages.info(
             request, 
             f"{account.mac_address}|{account.password}|{account.device_name}",

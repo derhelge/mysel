@@ -283,10 +283,7 @@ class GuestFormTests(TestCase):
         self.client.login(username='testowner', password='testpass123')
     @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
     def test_guest_application_form_validation(self):
-        """Test Validierung des Antragsformulars"""
-        from apps.guests.forms import GuestApplicationForm
-        
-        # Test mit invalider Owner-Email
+        """Unbekannter Gastgeber und doppelter Antrag sehen von außen wie ein Erfolg aus."""
         data = {
             'name': 'Test Guest',
             'username': 'newguest@example.com',
@@ -295,9 +292,40 @@ class GuestFormTests(TestCase):
             'duration': 7,
             'captcha': 'mocked_captcha_key',
         }
-        form = GuestApplicationForm(data=data)
-        self.assertFalse(form.is_valid())
-        self.assertIn('owner_email', form.errors)
+        client = Client()
+        response = client.post(reverse('guests:applicate'), data)
+        self.assertTemplateUsed(response, 'guests/application_success.html')
+        self.assertFalse(GuestAccount.objects.exists())
+        self.assertEqual([m.to for m in mail.outbox], [['newguest@example.com']])
+
+        SocialAccount.objects.create(user=self.owner, provider='keycloak', uid='owner-uid')
+        data['owner_email'] = self.owner.email
+        client.post(reverse('guests:applicate'), data)
+        guest = GuestAccount.objects.get()
+        response = client.post(reverse('guests:applicate'), data)
+        self.assertTemplateUsed(response, 'guests/application_success.html')
+        self.assertEqual(GuestAccount.objects.count(), 1)
+        for message in mail.outbox:
+            self.assertNotIn(guest.password, message.body)
+
+    @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
+    def test_application_rejects_links_and_long_texts(self):
+        from apps.guests.forms import GuestApplicationForm
+        data = {
+            'username': 'newguest@example.com', 'owner_email': self.owner.email,
+            'duration': 7, 'captcha': 'x', 'message': 'x' * 501,
+        }
+        for name in ['Klick https://evil', 'siehe evil.com', 'WWW.EVIL']:
+            form = GuestApplicationForm(data={**data, 'name': name})
+            self.assertIn('name', form.errors, name)
+            self.assertIn('message', form.errors)
+        form = GuestApplicationForm(data={**data, 'name': 'Prof. Dr.Müller-Lüdenscheidt', 'message': ''})
+        self.assertTrue(form.is_valid(), form.errors)
+
+    def test_captcha_is_only_mocked_on_request(self):
+        """Auch False gälte der Bibliothek als Mock: Dann darf das Setting nicht existieren."""
+        import config.settings
+        self.assertFalse(hasattr(config.settings, 'FRC_CAPTCHA_MOCKED_VALUE'))
 
     @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
     def test_duration_validation(self):
@@ -516,10 +544,10 @@ class GuestApplicationHardeningTests(TestCase):
 
     @override_settings(FRC_CAPTCHA_MOCKED_VALUE=True)
     def test_only_sso_users_count_as_django_user_host(self):
-        self.assertTrue(self._form('sponsor@thga.de').is_valid())
-        form = self._form('vorstand@thga.de')
-        self.assertFalse(form.is_valid())
-        self.assertIn('owner_email', form.errors)
+        for email, known in [('sponsor@thga.de', True), ('vorstand@thga.de', False)]:
+            form = self._form(email)
+            self.assertTrue(form.is_valid(), form.errors)
+            self.assertIs(form.cleaned_data['host_known'], known, email)
 
     def test_pending_guest_is_not_bound_to_non_sso_user(self):
         guest = GuestAccount(name='G', username='g@example.com')

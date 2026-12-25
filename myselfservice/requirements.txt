@@ -31,9 +31,12 @@ django==6.1.4
     #   -r requirements.in
     #   crispy-bootstrap5
     #   django-allauth
+    #   django-auditlog
     #   django-crispy-forms
     #   django-friendly-captcha
 django-allauth[socialaccount]==65.23.2
+    # via -r requirements.in
+django-auditlog==3.4.3
     # via -r requirements.in
 django-crispy-forms==2.7
     # via
@@ -69,6 +72,8 @@ pyjwt[crypto]==2.15.1
     # via
     #   django-allauth
     #   msal
+python-dateutil==4.0.0
+    # via django-auditlog
 reportlab==5.1.3
     # via
     #   -r requirements.in
@@ -86,6 +91,8 @@ tinycss2==1.5.1
     # via
     #   cssselect2
     #   svglib
+tzdata==2026.6
+    # via python-dateutil
 urllib3==2.8.0
     # via requests
 uvicorn==0.58.0

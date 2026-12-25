@@ -7,6 +7,7 @@ from django.views.generic import ListView, CreateView, DetailView, DeleteView, U
 
 from .models import EduroamAccount
 from .forms import EduroamAccountForm
+from apps.core.audit import log_access
 from apps.core.utils import generate_password
 
 class EduroamRequiredMixin(UserPassesTestMixin):
@@ -69,6 +70,7 @@ class EduroamCreate(EduroamBaseMixin, CreateView):
 class EduroamDetail(EduroamBaseMixin, DetailView):
     def get(self, request, *args, **kwargs):
         account = self.get_object()
+        log_access(account)
         messages.info(
             request, 
             f"{account.username}|{account.password}",

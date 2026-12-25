@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from django import forms
 from django.conf import settings
+from django.core.validators import MaxLengthValidator
 from django.db.models import Q
 from django.utils import timezone
 
@@ -13,6 +14,8 @@ from apps.core.utils import MultiSourceValidator
 # Zeichen wie * ( ) " ' \ | & = sind in gültigen E-Mail-Adressen formal erlaubt, werden aber in
 # LDAP-Filtern und Benutzernamen nie benötigt und für Injection-Versuche missbraucht.
 PLAIN_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# Was Mailprogramme als Link darstellen: Schema, www. oder name.tld
+LINK_LIKE = re.compile(r"://|(?i:www\.)|[\w-]\.(?:[a-z]{2,}|[A-Z]{2,})\b")
 
 
 def validate_plain_email(value):
@@ -44,13 +47,25 @@ class GuestApplicationForm(GuestForm):
         self.fields['name'].label = "Ihr Name"
         self.fields['username'].label = "Ihre E-Mail Adresse"
         self.fields['message'].label = "Mitteilung an den Gastgeber"
- 
+        # Name und Mitteilung stammen von Unbekannten und werden per Mail verschickt
+        for field, max_length in (('name', 100), ('message', 500)):
+            self.fields[field].max_length = max_length
+            self.fields[field].validators.append(MaxLengthValidator(max_length))
+            self.fields[field].widget.attrs['maxlength'] = max_length
+
+    def clean_name(self):
+        name = self.cleaned_data['name']
+        if LINK_LIKE.search(name):
+            raise forms.ValidationError("Der Name darf keine Internetadressen enthalten.")
+        return name
+
     def clean_owner_email(self):
-        email = validate_plain_email(self.cleaned_data['owner_email'].lower())
-        backend = MultiSourceValidator()
-        if not backend.validate_email(email=email):
-            raise forms.ValidationError("E-Mail Adresse wurde nicht gefunden")
-        return email
+        return validate_plain_email(self.cleaned_data['owner_email'].lower())
+
+    def validate_unique(self):
+        # Keine Meldung "existiert bereits": Sie verrät bestehende Zugänge und über einen
+        # zweiten Antrag auch, ob der Gastgeber bekannt ist. Die View verwirft das Duplikat.
+        pass
 
     def clean(self):
         cleaned_data = super().clean()
@@ -71,4 +86,8 @@ class GuestApplicationForm(GuestForm):
                 raise forms.ValidationError(
                     "Zu viele offene Anträge. Bitte versuchen Sie es später erneut."
                 )
+        # Adressverzeichnisse erst abfragen, wenn alles andere (auch das Captcha) gültig ist.
+        # Das Ergebnis wird dem Antragsteller nicht gezeigt.
+        if owner_email and not self.errors:
+            cleaned_data['host_known'] = MultiSourceValidator().validate_email(email=owner_email)
         return cleaned_data
