@@ -1,7 +1,12 @@
 # config/urls.py
+from allauth.account.decorators import secure_admin_login
 from django.contrib import admin
 from django.urls import path, include
 from apps.core.views import CustomLogoutView
+
+# Auch der Admin meldet nur über OIDC an.
+admin.autodiscover()
+admin.site.login = secure_admin_login(admin.site.login)
 
 urlpatterns = [
     path('admin/', admin.site.urls),

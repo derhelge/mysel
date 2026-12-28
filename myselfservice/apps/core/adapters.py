@@ -18,9 +18,14 @@ def link_pending_guest_accounts(user):
             status=GuestAccount.Status.PENDING
         )
         
-        count = pending_guests.count()
-        if count > 0:
-            pending_guests.update(owner=user, temp_owner_email=None)
+        count = 0
+        # Einzeln speichern statt QuerySet.update(), damit die Zuordnung im Audit-Log landet
+        for guest in pending_guests:
+            guest.owner = user
+            guest.temp_owner_email = None
+            guest.save()
+            count += 1
+        if count:
             logger.info(f"Linked {count} pending guest account(s) to user {user.email}")
     except Exception as e:
         logger.error(f"Error linking pending guest accounts for {user.email}: {str(e)}", exc_info=True)
@@ -100,35 +105,44 @@ class CustomSocialAccountAdapter(DefaultSocialAccountAdapter):
                     sociallogin.user = target
                     sociallogin.connect(request, target)
 
-            # Rollen basierend auf Provider abrufen
-            client_roles = self._get_roles_from_provider(extra_data, provider_id)
-            logger.debug(f"Found client roles: {client_roles}")
-
             # User erst speichern
             sociallogin.user.save()
 
-            # Berechtigungen zuweisen
-            role_map_upper = {k.upper(): v for k, v in settings.PERMISSION_MAPPING.items()}
-            logger.debug(f"Permission mapping: {role_map_upper}")
-            
-            for role_name in client_roles:
-                if role_name.upper() in role_map_upper:
-                    logger.debug(f"Mapping role '{role_name}' to permission '{role_map_upper[role_name.upper()]}'")
-                    app_label, codename = role_map_upper[role_name.upper()].split('.')
-                    try:
-                        permission = Permission.objects.get(
-                            codename=codename,
-                            content_type__app_label=app_label
-                        )
-                        sociallogin.user.user_permissions.add(permission)
-                        logger.debug(f"Added permission '{role_map_upper[role_name.upper()]}' to user {sociallogin.user}")
-                    except Permission.DoesNotExist:
-                        logger.warning(f"Permission {role_map_upper[role_name.upper()]} does not exist")
-
-            # Verknüpfe pending Gast-Accounts beim Login
-            link_pending_guest_accounts(sociallogin.user)
-
         except Exception as e:
             logger.error(f"Error in pre_social_login: {str(e)}", exc_info=True)
+
+        # Bewusst außerhalb des try: Schlägt der Rechteabgleich fehl, darf der Login nicht
+        # mit veralteten Rechten weiterlaufen.
+        roles = self._get_roles_from_provider(
+            sociallogin.account.extra_data, sociallogin.account.provider
+        )
+        logger.debug(f"Found client roles: {roles}")
+        self._sync_permissions(sociallogin.user, roles)
+
+        # Verknüpfe pending Gast-Accounts beim Login
+        link_pending_guest_accounts(sociallogin.user)
                 
         return super().pre_social_login(request, sociallogin)
+
+    def _sync_permissions(self, user, roles):
+        """Setzt die über PERMISSION_MAPPING verwalteten Rechte exakt auf die Rollen des IdP."""
+        # Ein einzelner Claim-Wert kommt je nach IdP als String statt als Liste
+        if isinstance(roles, str):
+            roles = [roles]
+        role_map = {k.upper(): v for k, v in settings.PERMISSION_MAPPING.items()}
+        granted = {role_map[role.upper()] for role in roles or [] if role.upper() in role_map}
+        current = set(user.user_permissions.all())
+
+        for name in sorted(set(role_map.values())):
+            app_label, codename = name.split('.')
+            try:
+                permission = Permission.objects.get(codename=codename, content_type__app_label=app_label)
+            except Permission.DoesNotExist:
+                logger.warning(f"Permission {name} does not exist")
+                continue
+            if name in granted and permission not in current:
+                user.user_permissions.add(permission)
+                logger.info(f"Added permission '{name}' to user {user}")
+            elif name not in granted and permission in current:
+                user.user_permissions.remove(permission)
+                logger.info(f"Removed permission '{name}' from user {user}")

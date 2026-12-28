@@ -32,6 +32,9 @@ class FirewallRuleChangeAdmin(admin.ModelAdmin):
     def has_change_permission(self, request, obj=None):
         # Audit-Log soll nicht manuell bearbeitet werden
         return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
     
     def api_status(self, obj):
         """Zeigt den API-Status der Änderung an"""

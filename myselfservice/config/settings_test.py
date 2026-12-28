@@ -45,6 +45,9 @@ if 'LOOKUP_EMAIL_FILE_CONFIG' in globals():
 
 USE_FAKE_FIREWALL = True
 
+# Captcha in Tests nicht gegen den externen Dienst prüfen
+FRC_CAPTCHA_MOCKED_VALUE = True
+
 PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
 LOGGING['loggers']['']['level'] = 'WARNING'  # noqa: F405

@@ -4,6 +4,7 @@ from django.contrib import messages
 from django.shortcuts import redirect
 from django.urls import reverse_lazy
 from django.views.generic import ListView, CreateView, UpdateView, DetailView, DeleteView
+from apps.core.audit import log_access
 from .models import Event
 from .forms import EventForm
 from django.http import HttpResponse
@@ -72,6 +73,7 @@ class EventPDFView(EventsBaseMixin, DetailView):
         
         # PDF generieren
         pdf = generate_event_pdf(event)
+        log_access(event)
         
         # Als Download bereitstellen
         filename = f"zugangsdaten-{slugify(event.name)}.pdf"

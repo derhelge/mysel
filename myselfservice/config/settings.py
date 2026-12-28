@@ -18,7 +18,10 @@ SHIBBOLETH_CLIENT_ID = env('SHIBBOLETH_CLIENT_ID')
 SHIBBOLETH_OIDC_SECRET = env('SHIBBOLETH_OIDC_SECRET')
 SHIBBOLETH_SERVER_URL = env('SHIBBOLETH_SERVER_URL')
 
-FRC_CAPTCHA_MOCKED_VALUE = env.bool('FRC_CAPTCHA_MOCKED_VALUE', default=DEBUG)
+# django-friendly-captcha wertet jeden gesetzten Wert (auch False) als Mock und prüft dann nicht.
+# Das Setting darf deshalb nur existieren, wenn wirklich gemockt werden soll.
+if env.bool('FRC_CAPTCHA_MOCKED_VALUE', default=DEBUG):
+    FRC_CAPTCHA_MOCKED_VALUE = True
 
 FRC_CAPTCHA_SECRET = env('FRC_CAPTCHA_SECRET')
 FRC_CAPTCHA_SITE_KEY = env('FRC_CAPTCHA_SITE_KEY')
@@ -46,6 +49,7 @@ INSTALLED_APPS = [
     "crispy_forms",
     "crispy_bootstrap5",
     "friendly_captcha",
+    "auditlog",
 ]
 
 INSTALLED_APPS += [
@@ -65,6 +69,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.core.audit.AuditMiddleware",
     "apps.core.ratelimit.RateLimitMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -120,6 +125,9 @@ SSO_PROVIDER = env('SSO_PROVIDER', default='keycloak')
 ACCOUNT_DEFAULT_HTTP_PROTOCOL = "http" if env('SSO_PROVIDER') == 'keycloak' else "https"
 
 ACCOUNT_ADAPTER = 'apps.core.adapters.ClosedSignupAccountAdapter'
+# Anmeldung ausschließlich per OIDC: keine lokalen Passwort-, Reset- oder E-Mail-Seiten.
+SOCIALACCOUNT_ONLY = True
+ACCOUNT_EMAIL_VERIFICATION = 'none'
 SOCIALACCOUNT_AUTO_SIGNUP = True
 # Sonst zeigt allauth bei bereits vergebener E-Mail das Registrierungsformular statt das Konto anzulegen.
 ACCOUNT_UNIQUE_EMAIL = False
@@ -226,8 +234,13 @@ LOGGING = {
             'handlers': ['console'],
             'level': 'DEBUG' if DEBUG else 'INFO',
         },
+        'audit': {'level': 'INFO'},  # Anmeldungen, auch wenn das Root-Level höher steht
     },
 }
+
+# Audit-Log (django-auditlog); Aufbewahrung: manage.py auditlogflush --before-date JJJJ-MM-TT
+AUDITLOG_MASK_CALLABLE = 'apps.core.audit.mask_all'
+AUDITLOG_USE_BASE_MANAGER = True
 
 # Crispy Forms
 CRISPY_TEMPLATE_PACK = 'bootstrap5'

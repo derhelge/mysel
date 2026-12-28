@@ -1,4 +1,5 @@
 # apps/guests/views.py
+import logging
 from datetime import timedelta
 from django.conf import settings
 from django.contrib import messages
@@ -12,9 +13,13 @@ from django.urls import reverse_lazy
 from django.views import View
 from django.views.generic import ListView, CreateView, DeleteView, DetailView, UpdateView
 
+from apps.core.audit import log_access
+from apps.core.utils import generate_password
 from apps.guests.utils import send_guest_notification, send_owner_notification
 from .models import GuestAccount
 from .forms import GuestForm, GuestApplicationForm
+
+logger = logging.getLogger(__name__)
 
 class GuestRequiredMixin(UserPassesTestMixin):
     def test_func(self):
@@ -60,10 +65,21 @@ class GuestAccountApplicateView(CreateView):
         try:
             guest = form.save(commit=False)
             owner_email = form.cleaned_data['owner_email']
-            guest.create_pending_user(temp_owner_email=owner_email)
+            # _base_manager: auch endgültig gelöschte Zugänge belegen die Adresse noch
+            duplicate = GuestAccount._base_manager.filter(username__iexact=guest.username).exists()
+            if form.cleaned_data['host_known'] and not duplicate:
+                guest.create_pending_user(temp_owner_email=owner_email)
+                send_owner_notification(guest, owner_email)
+            else:
+                # Nach außen identische Antwort, damit sich keine Adressen erraten lassen
+                guest.password = generate_password()
+                logger.info(
+                    'Gastantrag verworfen (%s): guest=%s host=%s',
+                    'Zugang existiert' if duplicate else 'Gastgeber unbekannt', guest.username, owner_email,
+                )
             send_guest_notification(guest, 'applicate')
-            send_owner_notification(guest, owner_email)
-        except Exception as e:
+        except Exception:
+            logger.exception('Gastantrag fehlgeschlagen')
             messages.error(self.request, 'Ein Fehler ist aufgetreten.')
             return self.form_invalid(form)
         
@@ -121,6 +137,7 @@ class GuestAccountUpdateView(GuestBaseMixin, UpdateView):
 class GuestAccountDetailView(GuestBaseMixin, DetailView):
     def get(self, request, *args, **kwargs):
         guest = self.get_object()
+        log_access(guest)
         messages.info(request, f"{guest.username}|{guest.password}", extra_tags='credentials')
         return redirect(self.success_url)
 

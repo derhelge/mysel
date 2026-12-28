@@ -112,7 +112,7 @@ class Event(BaseModel):
     def delete(self):
         """Löscht die Veranstaltung und alle Accounts (soft delete)"""
         self.status = self.Status.DELETED
-        self.guests.all().update(status=self.Status.DELETED)
+        self._set_on_guests(status=self.Status.DELETED)
         self.save()
 
     def update_guests(self):
@@ -124,7 +124,14 @@ class Event(BaseModel):
             'status': self.status
         }
         
-        self.guests.all().update(**update_fields)
+        self._set_on_guests(**update_fields)
+
+    def _set_on_guests(self, **fields):
+        # Einzeln speichern statt QuerySet.update(), damit jede Änderung im Audit-Log landet
+        for guest in self.guests.all():
+            for name, value in fields.items():
+                setattr(guest, name, value)
+            guest.save()
 
     def generate_accounts(self):
         """Generiert die Accounts für die Veranstaltung"""
